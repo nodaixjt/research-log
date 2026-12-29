@@ -39,12 +39,14 @@ from . import world
 
 ODOM_RE = re.compile(r'^/fleet/(uav|ugv)_([A-Za-z0-9]+)/odom$')
 TASK_RE = re.compile(r'^/api/task/([A-Za-z0-9_-]+)/(cancel|assign)$')
-DEV_RE = re.compile(r'^/api/device/([A-Za-z0-9_]+)/(kill|revive)$')
+DEV_RE = re.compile(r'^/api/device/([A-Za-z0-9_]+)/(kill|revive|low_battery|degrade|recover)$')
 
 ONLINE_TIMEOUT = 3.0     # 超过 3 秒没有 odom 就认为失联
 ACK_TIMEOUT = 3.0        # 下发后 3 秒没收到确认就改派
 ACK_COOLDOWN = 30.0      # 不确认的设备 30 秒内不再派活（避免死循环）
 OFFLINE_GRACE = 0.75     # 刚启动时给设备上线留一点缓冲
+
+STRATEGY_LABEL = {'nearest': '最近距离', 'battery': '电量优先', 'balanced': '负载均衡'}
 
 
 class TowerServer(Node):
@@ -67,6 +69,10 @@ class TowerServer(Node):
         self.cooldown = {}         # device_id -> 解禁时间
         self.task_seq = 0
         self.started_at = time.time()
+        self.strategy = 'nearest'      # 分配策略：nearest / battery / balanced
+        self.dispatch_count = {}       # 设备被派活次数（负载均衡用）
+        self.sim_speed = 1.0           # 仿真倍率（塔台侧镜像，供 GUI 显示）
+        self.sim_paused = False
 
         self.cmd_pub = self.create_publisher(String, '/fleet/task_cmd', 20)
         self.sim_pub = self.create_publisher(String, '/fleet/sim_cmd', 20)
@@ -122,6 +128,9 @@ class TowerServer(Node):
                 'online': False,
                 'last_seen': 0.0,
                 'task_id': None,
+                'returning': False, 'charging': False, 'weak': False,
+                'rate': 0.0, '_stamps': deque(maxlen=60),
+                'total_dist': 0.0, '_last_xy': None,
                 'trail': deque(maxlen=self.trail_max),
                 '_trail_t': 0.0,
             }
@@ -145,6 +154,15 @@ class TowerServer(Node):
             d['heading'] = math.degrees(yaw) % 360.0
             d['speed'] = float(speed)
             d['last_seen'] = now
+            # 累计里程
+            if d['_last_xy'] is not None:
+                d['total_dist'] += math.hypot(d['x'] - d['_last_xy'][0], d['y'] - d['_last_xy'][1])
+            d['_last_xy'] = (d['x'], d['y'])
+            # 遥测频率：最近 2 秒收到的消息条数 / 2
+            d['_stamps'].append(now)
+            while d['_stamps'] and now - d['_stamps'][0] > 2.0:
+                d['_stamps'].popleft()
+            d['rate'] = round(len(d['_stamps']) / 2.0, 1)
             if now - d['_trail_t'] >= 0.2:
                 d['trail'].append([round(d['x'], 2), round(d['y'], 2)])
                 d['_trail_t'] = now
@@ -168,12 +186,20 @@ class TowerServer(Node):
         for d in self.devices.values():
             if not d['online'] or d['task_id']:
                 continue
+            if d['returning'] or d['charging']:
+                continue
             if task['type'] != 'any' and d['type'] != task['type']:
                 continue
             if self.cooldown.get(d['id'], 0) > now:
                 continue
             res.append(d)
-        res.sort(key=lambda d: math.hypot(d['x'] - task['x'], d['y'] - task['y']))
+        dist = lambda d: math.hypot(d['x'] - task['x'], d['y'] - task['y'])
+        if self.strategy == 'battery':
+            res.sort(key=lambda d: (-(d['battery'] if d['battery'] is not None else 0.0), dist(d)))
+        elif self.strategy == 'balanced':
+            res.sort(key=lambda d: (self.dispatch_count.get(d['id'], 0), dist(d)))
+        else:
+            res.sort(key=dist)
         return res
 
     def _assign(self, task, device_id=None):
@@ -190,6 +216,8 @@ class TowerServer(Node):
             dev = self.devices.get(device_id)
             if dev is None or not dev['online']:
                 return False, f'设备 {device_id} 不在线'
+            if dev['returning'] or dev['charging']:
+                return False, f'设备 {device_id} 正在返航/充电'
             if dev['task_id']:
                 return False, f'设备 {device_id} 正忙'
             if task['type'] != 'any' and dev['type'] != task['type']:
@@ -200,7 +228,12 @@ class TowerServer(Node):
         task['device'] = dev['id']
         task['path'] = path
         task['updated'] = time.time()
+        task['assigned_at'] = task['updated']
+        task['finished'] = None
+        task['note'] = ''
+        task['start_dist'] = max(1.0, math.hypot(task['x'] - dev['x'], task['y'] - dev['y']))
         dev['task_id'] = task['id']
+        self.dispatch_count[dev['id']] = self.dispatch_count.get(dev['id'], 0) + 1
         self.pending_ack[task['id']] = time.time() + ACK_TIMEOUT
         cmd = {
             'action': 'go',
@@ -210,7 +243,8 @@ class TowerServer(Node):
             'path': path,
         }
         self.cmd_pub.publish(String(data=json.dumps(cmd, ensure_ascii=False)))
-        self._log('cmd', f'任务 {task["id"]}（{task["name"]}）下发给 {dev["id"]}，A* 规划 {len(path)} 个航点')
+        label = STRATEGY_LABEL.get(self.strategy, self.strategy)
+        self._log('cmd', f'任务 {task["id"]}（{task["name"]}）下发给 {dev["id"]}（{label}），A* 规划 {len(path)} 个航点')
         return True, ''
 
     def _try_assign_pending(self):
@@ -299,17 +333,53 @@ class TowerServer(Node):
             return
         tid = data.get('task_id')
         dev_id = data.get('device')
+        st = data.get('status')
+        now = time.time()
         with self.lock:
-            t = self._find_task(tid)
-            if t is None:
-                return
-            if data.get('status') == 'done' and t['status'] in ('assigned', 'executing'):
-                t['status'] = 'done'
-                t['updated'] = time.time()
-                d = self.devices.get(dev_id)
+            d = self.devices.get(dev_id)
+            if st == 'aborted':
                 if d:
+                    d['returning'] = True
+                    d['charging'] = False
                     d['task_id'] = None
-                self._log('ok', f'任务 {t["id"]}（{t["name"]}）执行完成，{dev_id} 返回待命')
+                t = self._find_task(tid)
+                if t and t['status'] in ('assigned', 'executing'):
+                    t['status'] = 'pending'
+                    t['device'] = None
+                    t['path'] = None
+                    t['note'] = '低电量中止，等待改派'
+                    self.pending_ack.pop(tid, None)
+                    self._log('warn', f'任务 {t["id"]}（{t["name"]}）被 {dev_id} 中止（低电量），收回并重新分配')
+                return
+            if st == 'returning':
+                if d:
+                    d['returning'] = True
+                    d['charging'] = False
+                    d['task_id'] = None
+                return
+            if st == 'charging':
+                if d:
+                    d['returning'] = False
+                    d['charging'] = True
+                    d['task_id'] = None
+                self._log('warn', f'{dev_id} 已回到基地开始充电，暂停派活')
+                return
+            if st == 'ready':
+                if d:
+                    d['returning'] = False
+                    d['charging'] = False
+                self._log('ok', f'{dev_id} 充电完成，恢复待命')
+                return
+            if st == 'done':
+                t = self._find_task(tid)
+                if t and t['status'] in ('assigned', 'executing'):
+                    t['status'] = 'done'
+                    t['updated'] = now
+                    t['finished'] = now
+                    t['note'] = ''
+                    if d:
+                        d['task_id'] = None
+                    self._log('ok', f'任务 {t["id"]}（{t["name"]}）执行完成，{dev_id} 返回待命')
 
     # ---------------- 看门狗 ----------------
     def _tick(self):
@@ -319,6 +389,9 @@ class TowerServer(Node):
             for d in self.devices.values():
                 if d['online'] and now - d['last_seen'] > ONLINE_TIMEOUT:
                     d['online'] = False
+                    d['rate'] = 0.0
+                    d['returning'] = False
+                    d['charging'] = False
                     self._log('warn', f'{d["id"]} 失联（超过 {ONLINE_TIMEOUT:.0f} 秒未收到遥测）')
                     for t in self.tasks:
                         if t['device'] == d['id'] and t['status'] in ('assigned', 'executing'):
@@ -349,10 +422,19 @@ class TowerServer(Node):
     # ---------------- 快照 ----------------
     def _task_view(self, t):
         active = t['status'] in ('assigned', 'executing')
+        progress = None
+        if active:
+            d = self.devices.get(t['device'])
+            if d:
+                rem = math.hypot(d['x'] - t['x'], d['y'] - t['y'])
+                total = t.get('start_dist') or 1.0
+                progress = round(max(0.0, min(0.99, 1.0 - rem / total)), 2)
         return {
             'id': t['id'], 'name': t['name'], 'x': t['x'], 'y': t['y'],
             'type': t['type'], 'status': t['status'], 'device': t['device'],
             'path': t['path'] if active else None,
+            'progress': progress,
+            'note': t.get('note', ''),
         }
 
     def snapshot(self):
@@ -365,6 +447,9 @@ class TowerServer(Node):
                     'heading': round(d['heading'], 1), 'speed': round(d['speed'], 2),
                     'battery': None if d['battery'] is None else round(d['battery'], 1),
                     'online': d['online'], 'task_id': d['task_id'],
+                    'returning': d['returning'], 'charging': d['charging'],
+                    'weak': d['weak'], 'rate': d['rate'],
+                    'dist': round(d['total_dist'], 1),
                     'trail': [list(p) for p in d['trail']],
                 })
             tasks = [self._task_view(t) for t in self.tasks[-60:]]
@@ -372,6 +457,9 @@ class TowerServer(Node):
             for t in self.tasks:
                 counts[t['status']] = counts.get(t['status'], 0) + 1
             online = sum(1 for d in self.devices.values() if d['online'])
+            durs = [t['finished'] - t['assigned_at'] for t in self.tasks
+                    if t['status'] == 'done' and t.get('finished') and t.get('assigned_at')]
+            avg_sec = round(sum(durs) / len(durs), 1) if durs else None
             return {
                 'now': time.time(),
                 'world': {
@@ -381,11 +469,15 @@ class TowerServer(Node):
                 'devices': devices,
                 'tasks': tasks,
                 'events': list(self.events),
+                'strategy': self.strategy,
+                'sim': {'speed': self.sim_speed, 'paused': self.sim_paused},
                 'summary': {
                     'online': online, 'total': len(self.devices) or len(world.DEVICES),
                     'pending': counts['pending'], 'assigned': counts['assigned'],
                     'executing': counts['executing'], 'done': counts['done'],
                     'cancelled': counts['cancelled'],
+                    'distance': round(sum(d['total_dist'] for d in self.devices.values()), 1),
+                    'avg_sec': avg_sec,
                 },
             }
 
@@ -444,12 +536,51 @@ class TowerServer(Node):
                 return {'ok': False, 'error': '未知设备'}
             self.sim_pub.publish(String(data=json.dumps(
                 {'action': action, 'device': dev_id}, ensure_ascii=False)))
-            if action == 'kill':
-                self._log('info', f'模拟器：{dev_id} 被设为离线（模拟设备失联）')
-            else:
+            d = self.devices.get(dev_id)
+            texts = {
+                'kill': f'模拟器：{dev_id} 被设为离线（模拟设备失联）',
+                'revive': f'模拟器：{dev_id} 恢复在线指令已发送',
+                'low_battery': f'模拟器：{dev_id} 电量压到 12%（触发低电量返航）',
+                'degrade': f'模拟器：{dev_id} 链路降级，遥测降到 1 Hz',
+                'recover': f'模拟器：{dev_id} 链路恢复正常',
+            }
+            if action == 'revive':
                 self.cooldown.pop(dev_id, None)
-                self._log('info', f'模拟器：{dev_id} 恢复在线指令已发送')
+                if d:
+                    d['weak'] = False
+            elif action == 'degrade' and d:
+                d['weak'] = True
+            elif action == 'recover' and d:
+                d['weak'] = False
+            self._log('info', texts.get(action, f'模拟器指令 {action}: {dev_id}'))
             return {'ok': True, 'msg': '已发送模拟指令'}
+
+    def api_strategy(self, body):
+        val = str(body.get('value', ''))
+        if val not in STRATEGY_LABEL:
+            return {'ok': False, 'error': '未知分配策略'}
+        with self.lock:
+            self.strategy = val
+            self._log('info', f'分配策略切换为「{STRATEGY_LABEL[val]}」')
+            self._try_assign_pending()
+            return {'ok': True, 'msg': f'分配策略已切换为 {STRATEGY_LABEL[val]}'}
+
+    def api_sim_control(self, body):
+        with self.lock:
+            if 'speed' in body:
+                try:
+                    sp = float(body['speed'])
+                except (TypeError, ValueError):
+                    return {'ok': False, 'error': '倍率必须是数字'}
+                sp = max(0.25, min(8.0, sp))
+                self.sim_speed = sp
+                self.sim_pub.publish(String(data=json.dumps({'action': 'speed', 'value': sp})))
+                self._log('info', f'仿真倍率设为 {sp:g}×')
+            if 'paused' in body:
+                self.sim_paused = bool(body['paused'])
+                self.sim_pub.publish(String(data=json.dumps({'action': 'pause', 'value': self.sim_paused})))
+                self._log('info', '仿真已暂停' if self.sim_paused else '仿真继续运行')
+            return {'ok': True, 'msg': '仿真控制已生效'}
 
     def api_reset(self):
         with self.lock:
@@ -459,10 +590,20 @@ class TowerServer(Node):
                 d['task_id'] = None
                 d['online'] = False
                 d['last_seen'] = 0.0
+                d['returning'] = False
+                d['charging'] = False
+                d['weak'] = False
+                d['rate'] = 0.0
+                d['total_dist'] = 0.0
+                d['_last_xy'] = None
             self.tasks = []
             self.pending_ack.clear()
             self.cooldown.clear()
             self.task_seq = 0
+            self.strategy = 'nearest'
+            self.dispatch_count.clear()
+            self.sim_speed = 1.0
+            self.sim_paused = False
             self.events.clear()
             self._log('info', '演示已复位，重新生成初始任务')
             for spec in world.INITIAL_TASKS:
@@ -544,6 +685,10 @@ def _make_handler(app):
             try:
                 if path == '/api/task':
                     res = app.api_create_task(body)
+                elif path == '/api/strategy':
+                    res = app.api_strategy(body)
+                elif path == '/api/sim_control':
+                    res = app.api_sim_control(body)
                 elif path == '/api/reset':
                     res = app.api_reset()
                 else:

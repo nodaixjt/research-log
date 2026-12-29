@@ -15,6 +15,12 @@
 | 发布任务指令并确认收到 | 塔台发 `/fleet/task_cmd`，设备回 `/fleet/task_ack`，日志打出 ✓ |
 | ROS 2 接入设备状态 | rclpy 节点，话题动态发现（后续可换真实 PX4 / LIMO Pro） |
 | 动态任务重分配（加分项） | 设备 3 s 无遥测判失联 → 任务收回 → A* 重算路径 → 改派其它设备 |
+| 低电量返航闭环（v2） | 电量 ≤ 20% 中止任务 → A* 返航回基地 → 充电 → 满电恢复待命；任务自动改派 |
+| 分配策略切换（v2） | 最近距离 / 电量优先 / 负载均衡，GUI 工具栏下拉切换 |
+| 通信质量观测（v2） | 每台设备显示遥测频率 Hz；可模拟弱网（降到 1 Hz）与恢复 |
+| 任务进度（v2） | 任务卡显示进度条 + 百分比 |
+| 实验统计与导出（v2） | 总里程 / 平均耗时统计；一键导出 JSON 运行记录 |
+| 演示控制（v2） | 1×/2×/4× 仿真倍速、暂停/继续 |
 
 ## 包结构
 
@@ -57,8 +63,8 @@ ros2 run air_ground_tower tower_server --ros-args -p port:=8080
 | `/fleet/<id>/battery` | `sensor_msgs/BatteryState` | 设备 → 塔台 | 电量 0~1 |
 | `/fleet/task_cmd` | `std_msgs/String` (JSON) | 塔台 → 设备 | `{"action":"go","task_id","device","target":[x,y],"path":[[x,y]...]}`，取消为 `action:"cancel"` |
 | `/fleet/task_ack` | `std_msgs/String` (JSON) | 设备 → 塔台 | `{"task_id","device","accepted":true/false,"reason"}` |
-| `/fleet/task_status` | `std_msgs/String` (JSON) | 设备 → 塔台 | `{"task_id","device","status":"done"}` |
-| `/fleet/sim_cmd` | `std_msgs/String` (JSON) | 塔台 → 模拟器 | `{"action":"kill"/"revive"/"reset","device"}`，仅演示用 |
+| `/fleet/task_status` | `std_msgs/String` (JSON) | 设备 → 塔台 | `{"task_id","device","status"}`：`done` 完成 / `aborted` 低电量中止 / `returning` 返航中 / `charging` 充电中 / `ready` 充满待命 |
+| `/fleet/sim_cmd` | `std_msgs/String` (JSON) | 塔台 → 模拟器 | `{"action","device","value"}`：`kill`/`revive`/`low_battery`/`degrade`/`recover`/`speed`/`pause`/`reset`，仅演示用 |
 
 接真实设备时：把真实驱动的里程计话题改名成 `/fleet/<uav_xx|ugv_xx>/odom`、并订阅 `/fleet/task_cmd` 即可，塔台和 GUI 不用改。
 
@@ -73,19 +79,27 @@ ros2 run air_ground_tower tower_server --ros-args -p port:=8080
 | POST | `/api/task/<id>/cancel` | 取消任务（给设备发 cancel 并等确认） |
 | POST | `/api/device/<id>/kill` | 模拟设备失联（演示改派） |
 | POST | `/api/device/<id>/revive` | 恢复设备在线 |
-| POST | `/api/reset` | 复位演示（设备回初始点、任务重建） |
+| POST | `/api/device/<id>/low_battery` | 把电量压到 12%，触发低电量返航 → 充电 → 改派 |
+| POST | `/api/device/<id>/degrade` | 模拟弱网：遥测降频到 1 Hz |
+| POST | `/api/device/<id>/recover` | 恢复 10 Hz 遥测 |
+| POST | `/api/strategy` | `{"value":"nearest|battery|balanced"}` 切换分配策略 |
+| POST | `/api/sim_control` | `{"speed":1|2|4}` 或 `{"paused":true|false}` 演示控制 |
+| POST | `/api/reset` | 复位演示（设备回初始点、任务重建、策略回最近距离） |
 
 ## 演示脚本（60 秒录屏建议）
 
-1. 启动后自动生成 5 个巡检任务，5 台设备各自带 A* 路径出动，日志逐条打出「已确认收到任务 ✓」。
-2. 在右侧新建任务（或地图上点一下拾取坐标）→ 选类型 → 下发 → 看最近空闲设备接单。
+1. 启动后自动生成 5 个巡检任务，5 台设备各自带 A* 路径出动，日志逐条打出「已确认收到任务 ✓」；任务卡进度条与顶栏总里程实时变化。
+2. 在右侧新建任务（或地图上点一下拾取坐标）→ 选类型 → 下发 → 看最近空闲设备接单；可先把工具栏「策略」切到电量优先/负载均衡对比效果。
 3. 点某台执行中设备的「模拟离线」→ 3 s 后日志出现「失联 → 收回 → 改派给另一台 ≤ 新 A* 路径」，这就是老师说的「五架变四架」。
-4. 点「复位演示」回到初始状态。
+4. 点另一台执行中设备的「低电量」→ 日志「中止（低电量）→ 收回 → 改派」，该设备沿 A* 路径返航、回基地充电、充满后自动恢复待命。
+5. 点「弱网」→ 遥测从 10 Hz 掉到 1 Hz，卡片标签变黄；再点「恢复链路」。
+6. 用 2×/4× 加快演示，或「暂停」定格讲解；「导出记录」下载一份 JSON 运行日志（设备、任务、事件、统计）。
+7. 点「复位演示」回到初始状态。
 
 ## 设计取舍与已知限制
 
 - 任务坐标在障碍物内会被拒绝；A* 栅格 2 m，障碍物外扩 2 m，路径做了视线简化所以通常只有 2~4 个航点。
-- 设备只按“欧氏距离最近 + 类型匹配”贪心分配，没有考虑电量/任务优先级/通信约束——这些正是后续论文（动态任务重分配）要替换的算法。
-- 电量只做示例扣除（每米 0.08% / 0.05%），暂未触发低电量返航逻辑。
-- 内部消息用 JSON 字符串（`std_msgs/String`），只是为了零依赖快速出原型；正式版建议换自定义 msg。
-- 设备失联判定是 3 s 超时（`ONLINE_TIMEOUT`），确认超时 3 s（`ACK_TIMEOUT`），逻辑在 `tower_server.py` 顶部常量里。
+- 设备只按“最近距离 / 电量 / 负载”三种简单规则贪心分配，没有做全局最优（匈牙利算法/拍卖算法）、任务优先级、通信约束——这些正是后续论文（动态任务重分配）要替换的算法。
+- 电量模型为示例值：UAV 0.08 %/m、UGV 0.05 %/m，阈值 20%，基地充电 6 %/s（`fleet_sim.py` 顶部常量）。
+- 弱网只降频（1 Hz）不丢包；失联判定是 3 s 超时（`ONLINE_TIMEOUT`），确认超时 3 s（`ACK_TIMEOUT`），逻辑在 `tower_server.py` 顶部常量里。
+- 进度百分比按「设备到目标的直线距离 / 派单时距离」估算，绕障航段会有轻微非线性。

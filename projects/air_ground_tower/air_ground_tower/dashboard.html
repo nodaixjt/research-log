@@ -147,6 +147,25 @@
     padding:8px 16px;border-radius:9px;pointer-events:none;transition:.22s;z-index:50;
     box-shadow:0 8px 28px rgba(0,0,0,.5)}
   #toast.show{opacity:1;transform:translate(-50%,0)}
+
+  /* ---------- v2：工具栏 / 任务进度 / 4 列设备行 ---------- */
+  .toolbar{position:absolute;left:12px;top:10px;display:flex;align-items:center;gap:6px;
+    background:rgba(7,13,23,.84);border:1px solid var(--border);border-radius:9px;
+    padding:5px 7px;backdrop-filter:blur(4px);font-size:11px;color:var(--muted);z-index:5}
+  .toolbar select{width:auto;padding:3px 22px 3px 7px;font-size:11px;border-radius:6px}
+  .toolbar button{background:transparent;border:1px solid #2a3d5c;color:#a9bbd4;border-radius:6px;
+    padding:3px 8px;font-size:11px}
+  .toolbar button:hover{border-color:var(--accent);color:#fff}
+  .toolbar button.active{background:rgba(41,182,246,.2);border-color:var(--accent);color:#fff}
+  .toolbar .sep{width:1px;height:15px;background:var(--border)}
+  .dev-rows{grid-template-columns:auto 1fr auto 1fr;font-size:10.5px}
+  .dev-foot .btns{display:flex;gap:4px}
+  .dev-foot button{padding:2px 6px;font-size:10px}
+  .dev-foot button:disabled{opacity:.35;cursor:not-allowed}
+  .dev-status.warn{color:var(--warn)}
+  .prog{height:4px;border-radius:2px;background:#1a2a42;overflow:hidden;margin:0 0 5px}
+  .prog i{display:block;height:100%;border-radius:2px;background:linear-gradient(90deg,#29b6f6,#4ade80);
+    transition:width .25s}
 </style>
 </head>
 <body>
@@ -164,6 +183,8 @@
     <span class="chip" id="chip-busy">执行中 0</span>
     <span class="chip" id="chip-pending">待分配 0</span>
     <span class="chip" id="chip-done">已完成 0</span>
+    <span class="chip" id="chip-dist">总里程 0 m</span>
+    <span class="chip" id="chip-avg">平均耗时 —</span>
   </div>
   <div class="spacer"></div>
   <span class="conn" id="conn"><i></i><span id="conn-text">已连接</span></span>
@@ -187,6 +208,21 @@
         <span><i class="lg ugv"></i>无人车 UGV</span>
         <span><i class="lg task"></i>任务目标</span>
         <span><i class="lg path"></i>A* 规划路径</span>
+      </div>
+      <div class="toolbar">
+        <label>策略</label>
+        <select id="strategy">
+          <option value="nearest">最近距离</option>
+          <option value="battery">电量优先</option>
+          <option value="balanced">负载均衡</option>
+        </select>
+        <span class="sep"></span>
+        <button type="button" data-speed="1">1×</button>
+        <button type="button" data-speed="2">2×</button>
+        <button type="button" data-speed="4">4×</button>
+        <button type="button" id="pause">暂停</button>
+        <span class="sep"></span>
+        <button type="button" id="export">导出记录</button>
       </div>
       <div class="hint">点击地图拾取任务坐标</div>
       <div class="banner" id="banner">与塔台服务的连接中断，正在重试…</div>
@@ -419,7 +455,12 @@ function drawDevice(d) {
   ctx.restore();
 
   const alt = d.alt > 0 ? ` ${d.alt.toFixed(0)}m` : '';
-  const label = d.online ? `${d.id}${alt} ${d.speed.toFixed(1)}m/s` : `${d.id} 失联`;
+  let label = `${d.id} 失联`;
+  if (d.online) {
+    if (d.returning) label = `${d.id} 返航中`;
+    else if (d.charging) label = `${d.id} 充电中 ${(d.battery ?? 0).toFixed(0)}%`;
+    else label = `${d.id}${alt} ${d.speed.toFixed(1)}m/s`;
+  }
   ctx.font = '11px ui-monospace,SFMono-Regular,Menlo,monospace';
   const tw = ctx.measureText(label).width;
   const lx = Math.min(X + 14, W - tw - 22);
@@ -476,15 +517,18 @@ function createDeviceCard(id) {
       <span class="dev-status"></span>
     </div>
     <div class="dev-rows">
-      <span>位置</span><b data-f="pos"></b>
-      <span>高度</span><b data-f="alt"></b>
-      <span>速度</span><b data-f="spd"></b>
-      <span>航向</span><b data-f="hdg"></b>
+      <span>位置</span><b data-f="pos"></b><span>遥测</span><b data-f="rate"></b>
+      <span>速度</span><b data-f="spd"></b><span>航向</span><b data-f="hdg"></b>
+      <span>高度</span><b data-f="alt"></b><span>电量</span><b data-f="bat"></b>
     </div>
     <div class="bat"><i></i></div>
     <div class="dev-foot">
-      <span class="muted" data-f="bat"></span>
-      <button type="button"></button>
+      <span class="muted" data-f="mode"></span>
+      <span class="btns">
+        <button type="button" data-a="power"></button>
+        <button type="button" data-a="low">低电量</button>
+        <button type="button" data-a="weak">弱网</button>
+      </span>
     </div>`;
   const refs = {
     root: el,
@@ -493,43 +537,59 @@ function createDeviceCard(id) {
     tag: el.querySelector('.tag'),
     status: el.querySelector('.dev-status'),
     pos: el.querySelector('[data-f=pos]'),
-    alt: el.querySelector('[data-f=alt]'),
+    rate: el.querySelector('[data-f=rate]'),
     spd: el.querySelector('[data-f=spd]'),
     hdg: el.querySelector('[data-f=hdg]'),
+    alt: el.querySelector('[data-f=alt]'),
+    bat: el.querySelector('[data-f=bat]'),
     batBar: el.querySelector('.bat i'),
-    batTxt: el.querySelector('[data-f=bat]'),
-    btn: el.querySelector('button'),
+    mode: el.querySelector('[data-f=mode]'),
+    btnPower: el.querySelector('[data-a=power]'),
+    btnLow: el.querySelector('[data-a=low]'),
+    btnWeak: el.querySelector('[data-a=weak]'),
+    online: true, weak: false,
   };
   refs.id.textContent = id;
-  refs.btn.addEventListener('click', () => {
-    const online = refs.btn.dataset.online === '1';
-    post(`/api/device/${id}/${online ? 'kill' : 'revive'}`, {});
-  });
+  refs.btnPower.addEventListener('click', () => post(`/api/device/${id}/${refs.online ? 'kill' : 'revive'}`, {}));
+  refs.btnLow.addEventListener('click', () => post(`/api/device/${id}/low_battery`, {}));
+  refs.btnWeak.addEventListener('click', () => post(`/api/device/${id}/${refs.weak ? 'recover' : 'degrade'}`, {}));
   return refs;
 }
 
 function updateDeviceCard(refs, d) {
+  refs.online = d.online;
+  refs.weak = d.weak;
   refs.root.classList.toggle('off', !d.online);
   refs.dot.className = 'dot ' + d.type;
   refs.tag.textContent = TYPE_LABEL[d.type] || d.type;
   if (!d.online) {
     refs.status.textContent = '失联'; refs.status.className = 'dev-status err';
+  } else if (d.returning) {
+    refs.status.textContent = '返航中'; refs.status.className = 'dev-status warn';
+  } else if (d.charging) {
+    refs.status.textContent = '充电中'; refs.status.className = 'dev-status warn';
   } else if (d.task_id) {
     refs.status.textContent = '执行 ' + d.task_id; refs.status.className = 'dev-status busy';
   } else {
     refs.status.textContent = '待命'; refs.status.className = 'dev-status idle';
   }
   refs.pos.textContent = `(${d.x.toFixed(1)}, ${d.y.toFixed(1)})`;
+  const rate = d.rate || 0;
+  refs.rate.textContent = `${rate.toFixed(1)} Hz`;
+  refs.rate.style.color = rate >= 5 ? 'var(--ok)' : rate >= 0.8 ? 'var(--warn)' : 'var(--err)';
   refs.alt.textContent = d.alt > 0 ? `${d.alt.toFixed(0)} m` : '—';
   refs.spd.textContent = `${d.speed.toFixed(1)} m/s`;
   const hdg = (((90 - (d.heading || 0)) % 360) + 360) % 360;
   refs.hdg.textContent = String(Math.round(hdg)).padStart(3, '0') + '°';
   const bat = d.battery == null ? 0 : Math.max(0, Math.min(100, d.battery));
+  refs.bat.textContent = d.battery == null ? '—' : `${d.battery.toFixed(0)}%`;
   refs.batBar.style.width = bat + '%';
   refs.batBar.style.background = bat > 50 ? 'var(--ok)' : bat > 25 ? 'var(--warn)' : 'var(--err)';
-  refs.batTxt.textContent = d.battery == null ? '电量 —' : `电量 ${d.battery.toFixed(0)}%`;
-  refs.btn.dataset.online = d.online ? '1' : '0';
-  refs.btn.textContent = d.online ? '模拟离线' : '恢复在线';
+  refs.mode.textContent = d.weak ? '链路降级中' : '';
+  refs.btnPower.textContent = d.online ? '离线' : '上线';
+  refs.btnLow.disabled = !d.online || d.returning || d.charging;
+  refs.btnWeak.textContent = d.weak ? '恢复链路' : '弱网';
+  refs.btnWeak.disabled = !d.online;
 }
 
 function syncDevices(list) {
@@ -560,6 +620,7 @@ function createTaskCard(tid) {
   el.innerHTML = `
     <div class="task-top"><b></b><span class="tname"></span><span class="badge"></span></div>
     <div class="task-meta"></div>
+    <div class="prog"><i></i></div>
     <div class="task-actions">
       <button type="button" data-a="cancel">取消</button>
       <button type="button" data-a="assign">重新分配</button>
@@ -570,6 +631,8 @@ function createTaskCard(tid) {
     name: el.querySelector('.tname'),
     badge: el.querySelector('.badge'),
     meta: el.querySelector('.task-meta'),
+    prog: el.querySelector('.prog'),
+    progBar: el.querySelector('.prog i'),
     cancel: el.querySelector('[data-a=cancel]'),
     assign: el.querySelector('[data-a=assign]'),
   };
@@ -583,11 +646,16 @@ function updateTaskCard(refs, t) {
   refs.name.textContent = t.name;
   refs.badge.textContent = STATUS_LABEL[t.status] || t.status;
   refs.badge.className = 'badge ' + t.status;
+  const active = t.status === 'assigned' || t.status === 'executing';
   const parts = [`目标 (${t.x.toFixed(0)}, ${t.y.toFixed(0)})`, TYPE_LABEL[t.type] || t.type];
   if (t.device) parts.push('设备 ' + t.device);
-  if (t.path && (t.status === 'assigned' || t.status === 'executing')) parts.push(`路径 ${t.path.length} 航点`);
+  if (t.path && active) parts.push(`路径 ${t.path.length} 航点`);
+  if (active && t.progress != null) parts.push(`进度 ${Math.round(t.progress * 100)}%`);
+  if (t.note) parts.push(t.note);
   refs.meta.textContent = parts.join(' · ');
-  refs.cancel.style.display = (t.status === 'assigned' || t.status === 'executing') ? '' : 'none';
+  refs.prog.style.display = (active && t.progress != null) ? '' : 'none';
+  if (active && t.progress != null) refs.progBar.style.width = `${Math.round(t.progress * 100)}%`;
+  refs.cancel.style.display = active ? '' : 'none';
   refs.assign.style.display = t.status === 'pending' ? '' : 'none';
 }
 
@@ -633,7 +701,23 @@ function renderSummary() {
   $('#chip-busy').textContent = `执行中 ${s.executing ?? 0}`;
   $('#chip-pending').textContent = `待分配 ${s.pending ?? 0}`;
   $('#chip-done').textContent = `已完成 ${s.done ?? 0}`;
+  $('#chip-dist').textContent = `总里程 ${(s.distance ?? 0).toFixed(0)} m`;
+  $('#chip-avg').textContent = s.avg_sec == null ? '平均耗时 —' : `平均耗时 ${s.avg_sec.toFixed(0)} s`;
   $('#clock').textContent = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  syncToolbar();
+}
+
+function syncToolbar() {
+  const sel = $('#strategy');
+  if (state.strategy && sel.value !== state.strategy) sel.value = state.strategy;
+  const sp = state.sim ? state.sim.speed : 1;
+  document.querySelectorAll('[data-speed]').forEach(b => {
+    b.classList.toggle('active', parseFloat(b.dataset.speed) === sp);
+  });
+  const paused = !!(state.sim && state.sim.paused);
+  const pb = $('#pause');
+  pb.textContent = paused ? '继续' : '暂停';
+  pb.classList.toggle('active', paused);
 }
 
 function syncDeviceSelect() {
@@ -734,6 +818,35 @@ $('#reset').addEventListener('click', async () => {
   const res = await post('/api/reset', {});
   if (res.ok) { pick = null; }
 });
+
+/* ---------- v2：分配策略 / 仿真控制 / 导出 ---------- */
+$('#strategy').addEventListener('change', (e) => post('/api/strategy', { value: e.target.value }));
+document.querySelectorAll('[data-speed]').forEach((btn) => {
+  btn.addEventListener('click', () => post('/api/sim_control', { speed: parseFloat(btn.dataset.speed) }));
+});
+$('#pause').addEventListener('click', () => post('/api/sim_control', { paused: !(state.sim && state.sim.paused) }));
+$('#export').addEventListener('click', exportRecord);
+
+function exportRecord() {
+  const payload = {
+    exported_at: new Date().toISOString(),
+    summary: state.summary,
+    strategy: state.strategy,
+    sim: state.sim,
+    world: state.world,
+    devices: state.devices.map((d) => ({ ...d, trail: undefined })),
+    tasks: state.tasks,
+    events: state.events,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `tower_log_${stamp}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast('已导出记录 JSON');
+}
 
 poll();
 </script>
