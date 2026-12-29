@@ -1,0 +1,741 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>空地协同集群塔台 · 二维演示</title>
+<style>
+  :root{
+    --bg:#070d17; --panel:#0c1524; --panel2:#111e33; --border:#1c2c44;
+    --text:#e6edf7; --muted:#8091ab; --accent:#29b6f6;
+    --uav:#3b9dff; --ugv:#ffc233;
+    --ok:#4ade80; --warn:#fb923c; --err:#f87171;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0;background:var(--bg);color:var(--text);
+    font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    font-size:13px;overflow:hidden}
+  body{display:grid;grid-template-rows:54px minmax(0,1fr);gap:0}
+
+  /* ---------- 顶栏 ---------- */
+  header{display:flex;align-items:center;gap:18px;padding:0 16px;
+    background:linear-gradient(180deg,#0f1c30,#0a1422);
+    border-bottom:1px solid var(--border)}
+  .brand{display:flex;align-items:center;gap:10px;min-width:0}
+  .logo{width:12px;height:12px;border-radius:50%;background:var(--accent);
+    box-shadow:0 0 0 4px rgba(41,182,246,.18),0 0 14px rgba(41,182,246,.7)}
+  .title{font-size:15px;font-weight:700;letter-spacing:.5px;white-space:nowrap}
+  .sub{font-size:10.5px;color:var(--muted);margin-top:1px;white-space:nowrap}
+  .chips{display:flex;gap:8px;flex-wrap:wrap}
+  .chip{font-size:11px;color:#b8c7dd;background:var(--panel2);border:1px solid var(--border);
+    border-radius:999px;padding:4px 10px;white-space:nowrap}
+  .spacer{flex:1}
+  .conn{font-size:11px;color:var(--ok);display:flex;align-items:center;gap:6px;white-space:nowrap}
+  .conn i{width:7px;height:7px;border-radius:50%;background:var(--ok);display:inline-block;
+    box-shadow:0 0 8px rgba(74,222,128,.8)}
+  .conn.bad{color:var(--err)} .conn.bad i{background:var(--err);box-shadow:0 0 8px rgba(248,113,113,.8)}
+  .clock{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);white-space:nowrap}
+  button{font-family:inherit;cursor:pointer}
+  .ghost{background:transparent;border:1px solid var(--border);color:#c8d6ea;border-radius:7px;
+    padding:7px 12px;font-size:12px;transition:.15s}
+  .ghost:hover{border-color:var(--accent);color:#fff;background:rgba(41,182,246,.08)}
+
+  /* ---------- 三栏布局 ---------- */
+  main{display:grid;grid-template-columns:264px minmax(0,1fr) 340px;gap:10px;
+    padding:10px;min-height:0;height:100%;overflow:hidden}
+  .panel{background:var(--panel);border:1px solid var(--border);border-radius:11px;
+    display:flex;flex-direction:column;min-height:0;overflow:hidden}
+  .panel h2{margin:0;padding:11px 13px 9px;font-size:12px;font-weight:600;letter-spacing:.6px;
+    color:#c6d5ea;display:flex;align-items:center;justify-content:space-between;gap:8px;
+    border-bottom:1px solid var(--border);flex-shrink:0}
+  .panel h2 .muted{font-weight:400;font-size:10.5px;letter-spacing:0}
+  .muted{color:var(--muted)}
+  .scroll{overflow-y:auto;min-height:0;flex:1;padding:6px 7px;scrollbar-width:thin;
+    scrollbar-color:#24344e transparent}
+  .scroll::-webkit-scrollbar{width:6px}
+  .scroll::-webkit-scrollbar-thumb{background:#24344e;border-radius:3px}
+
+  /* ---------- 左栏：设备卡片 ---------- */
+  .dev{background:var(--panel2);border:1px solid var(--border);border-radius:9px;
+    padding:7px 9px;margin-bottom:6px;transition:.2s}
+  .dev.off{opacity:.62;border-style:dashed}
+  .dev-head{display:flex;align-items:center;gap:7px;margin-bottom:5px}
+  .dot{width:9px;height:9px;border-radius:3px;flex-shrink:0}
+  .dot.uav{background:var(--uav);box-shadow:0 0 7px rgba(59,157,255,.7)}
+  .dot.ugv{background:var(--ugv);box-shadow:0 0 7px rgba(255,194,51,.6)}
+  .dev-id{font:600 13px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.4px}
+  .tag{font-size:10px;color:#a9bbd4;background:#1a2a42;border-radius:5px;padding:1px 6px}
+  .dev-status{margin-left:auto;font-size:10.5px;white-space:nowrap}
+  .dev-status.idle{color:var(--ok)} .dev-status.busy{color:#7cd4f5} .dev-status.err{color:var(--err)}
+  .dev-rows{display:grid;grid-template-columns:auto 1fr;gap:1.5px 8px;font-size:11px;margin-bottom:5px}
+  .dev-rows span{color:var(--muted)}
+  .dev-rows b{font-weight:500;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#dbe8f8;text-align:right}
+  .bat{height:5px;border-radius:3px;background:#1a2a42;overflow:hidden;margin-bottom:4px}
+  .bat i{display:block;height:100%;border-radius:3px;transition:width .4s,background .4s}
+  .dev-foot{display:flex;align-items:center;justify-content:space-between;font-size:11px}
+  .dev-foot button{background:transparent;border:1px solid #2a3d5c;color:#a9bbd4;border-radius:6px;
+    padding:3px 8px;font-size:10.5px}
+  .dev-foot button:hover{border-color:var(--warn);color:var(--warn)}
+
+  /* ---------- 中栏：地图 ---------- */
+  .center{padding:0}
+  .mapwrap{position:relative;flex:1;min-height:0;width:100%;height:100%;background:#081120;overflow:hidden}
+  canvas{display:block;width:100%;height:100%;cursor:crosshair}
+  .legend{position:absolute;left:12px;bottom:12px;display:flex;gap:14px;align-items:center;
+    background:rgba(7,13,23,.78);border:1px solid var(--border);border-radius:8px;
+    padding:6px 11px;font-size:10.5px;color:#a9bbd4;backdrop-filter:blur(4px);pointer-events:none}
+  .legend span{display:flex;align-items:center;gap:5px;white-space:nowrap}
+  .lg{display:inline-block;width:9px;height:9px}
+  .lg.uav{background:var(--uav);transform:rotate(45deg);border-radius:2px}
+  .lg.ugv{background:var(--ugv);border-radius:2px}
+  .lg.task{background:linear-gradient(135deg,#fb923c,#29b6f6);transform:rotate(45deg);border-radius:1px}
+  .lg.path{width:16px;height:0;border-top:2px dashed #4dd0e1;background:none}
+  .hint{position:absolute;right:12px;top:12px;font-size:10.5px;color:var(--muted);
+    background:rgba(7,13,23,.7);border:1px solid var(--border);border-radius:7px;
+    padding:5px 9px;pointer-events:none}
+  .banner{position:absolute;left:50%;top:12px;transform:translateX(-50%);
+    background:rgba(120,30,30,.92);border:1px solid rgba(248,113,113,.6);color:#ffd9d9;
+    font-size:12px;padding:6px 14px;border-radius:8px;display:none;pointer-events:none}
+  .banner.show{display:block}
+
+  /* ---------- 右栏 ---------- */
+  .rightcol{display:grid;grid-template-rows:auto minmax(0,1fr) 168px;gap:10px;min-height:0}
+  .form{padding:9px 11px 10px;display:flex;flex-direction:column;gap:7px}
+  .frow{display:flex;align-items:center;gap:8px}
+  .frow label{width:52px;flex-shrink:0;font-size:11px;color:var(--muted)}
+  input,select{width:100%;min-width:0;background:#0a1424;border:1px solid #22344f;border-radius:7px;
+    color:var(--text);font-family:inherit;font-size:12px;padding:7px 9px;outline:none;transition:.15s}
+  input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 2px rgba(41,182,246,.16)}
+  select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,#8091ab 50%),
+    linear-gradient(135deg,#8091ab 50%,transparent 50%);
+    background-position:calc(100% - 14px) 50%,calc(100% - 9px) 50%;
+    background-size:5px 5px,5px 5px;background-repeat:no-repeat;padding-right:24px}
+  .primary{background:linear-gradient(180deg,#2a9df0,#1577cc);border:1px solid #3fb0ff;color:#fff;
+    border-radius:8px;padding:9px 12px;font-size:13px;font-weight:600;letter-spacing:.5px;width:100%;
+    transition:.15s;box-shadow:0 2px 12px rgba(41,182,246,.25)}
+  .primary:hover{filter:brightness(1.1)} .primary:active{transform:translateY(1px)}
+
+  .task{background:var(--panel2);border:1px solid var(--border);border-radius:9px;
+    padding:7px 9px;margin-bottom:6px}
+  .task-top{display:flex;align-items:center;gap:7px;margin-bottom:3px}
+  .task-top b{font:600 12px ui-monospace,SFMono-Regular,Menlo,monospace;color:#9fc6ef}
+  .task-top .tname{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+  .badge{font-size:10px;border-radius:5px;padding:1.5px 6px;white-space:nowrap;flex-shrink:0}
+  .badge.pending{background:rgba(251,146,60,.16);color:#fdba74;border:1px solid rgba(251,146,60,.45)}
+  .badge.assigned{background:rgba(77,208,225,.14);color:#7cd4f5;border:1px solid rgba(77,208,225,.4)}
+  .badge.executing{background:rgba(41,182,246,.16);color:#6cc4f8;border:1px solid rgba(41,182,246,.5)}
+  .badge.done{background:rgba(74,222,128,.14);color:#86efac;border:1px solid rgba(74,222,128,.4)}
+  .badge.cancelled{background:rgba(100,116,139,.2);color:#94a3b8;border:1px solid rgba(100,116,139,.4)}
+  .task-meta{font-size:10.5px;color:var(--muted);line-height:1.4;margin-bottom:4px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  .task-actions{display:flex;gap:6px}
+  .task-actions button{background:transparent;border:1px solid #2a3d5c;color:#a9bbd4;border-radius:6px;
+    padding:2px 8px;font-size:10.5px}
+  .task-actions button:hover{border-color:var(--accent);color:#fff}
+  .task-actions button[data-a=cancel]:hover{border-color:var(--err);color:var(--err)}
+
+  .log .scroll{padding:6px 10px;font-size:11px}
+  .ev{display:flex;gap:7px;padding:3px 0;line-height:1.45;color:#c5d4e8;
+    border-bottom:1px dashed rgba(28,44,68,.55)}
+  .ev:last-child{border-bottom:none}
+  .ev .et{color:#5f7391;font:10px ui-monospace,monospace;flex-shrink:0;padding-top:1px}
+  .ev.cmd{color:#7cd4f5} .ev.ok{color:#86efac} .ev.warn{color:#fdba74} .ev.err{color:#fca5a5}
+  .ev.info{color:#b8c7dd}
+
+  #toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,16px);opacity:0;
+    background:#12213a;border:1px solid #2b4669;color:#e6edf7;font-size:12px;
+    padding:8px 16px;border-radius:9px;pointer-events:none;transition:.22s;z-index:50;
+    box-shadow:0 8px 28px rgba(0,0,0,.5)}
+  #toast.show{opacity:1;transform:translate(-50%,0)}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <span class="logo"></span>
+    <div>
+      <div class="title">空地协同集群塔台</div>
+      <div class="sub">UAV × UGV · 二维塔台演示 GUI</div>
+    </div>
+  </div>
+  <div class="chips">
+    <span class="chip" id="chip-online">在线 0/0</span>
+    <span class="chip" id="chip-busy">执行中 0</span>
+    <span class="chip" id="chip-pending">待分配 0</span>
+    <span class="chip" id="chip-done">已完成 0</span>
+  </div>
+  <div class="spacer"></div>
+  <span class="conn" id="conn"><i></i><span id="conn-text">已连接</span></span>
+  <span class="clock" id="clock">--:--:--</span>
+  <button class="ghost" id="reset">复位演示</button>
+</header>
+
+<main>
+  <!-- 左：设备列表 -->
+  <section class="panel">
+    <h2>设备列表 <span class="muted">无人机 · 无人车</span></h2>
+    <div class="scroll" id="devlist"></div>
+  </section>
+
+  <!-- 中：二维地图 -->
+  <section class="panel center">
+    <div class="mapwrap" id="mapwrap">
+      <canvas id="map"></canvas>
+      <div class="legend">
+        <span><i class="lg uav"></i>无人机 UAV</span>
+        <span><i class="lg ugv"></i>无人车 UGV</span>
+        <span><i class="lg task"></i>任务目标</span>
+        <span><i class="lg path"></i>A* 规划路径</span>
+      </div>
+      <div class="hint">点击地图拾取任务坐标</div>
+      <div class="banner" id="banner">与塔台服务的连接中断，正在重试…</div>
+    </div>
+  </section>
+
+  <!-- 右：任务下发 / 任务列表 / 事件日志 -->
+  <aside class="rightcol">
+    <section class="panel">
+      <h2>任务下发</h2>
+      <div class="form">
+        <div class="frow"><label>名称</label>
+          <input id="tname" maxlength="24" placeholder="例如：北区管廊巡检">
+        </div>
+        <div class="frow"><label>坐标 X</label>
+          <input id="tx" type="number" min="0" max="100" step="0.5" value="50">
+          <label style="width:auto">Y</label>
+          <input id="ty" type="number" min="0" max="100" step="0.5" value="50">
+        </div>
+        <div class="frow"><label>类型</label>
+          <select id="ttype">
+            <option value="any">任意设备</option>
+            <option value="uav">空中 UAV</option>
+            <option value="ugv">地面 UGV</option>
+          </select>
+        </div>
+        <div class="frow"><label>设备</label>
+          <select id="tdev"><option value="auto">自动选择（最近空闲）</option></select>
+        </div>
+        <button class="primary" id="send">下发任务</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>任务列表 <span class="muted" id="taskcount"></span></h2>
+      <div class="scroll" id="tasklist"></div>
+    </section>
+
+    <section class="panel log">
+      <h2>事件日志 <span class="muted">下发确认 · 失联改派</span></h2>
+      <div class="scroll" id="events"></div>
+    </section>
+  </aside>
+</main>
+
+<div id="toast"></div>
+
+<script>
+'use strict';
+const $ = (s) => document.querySelector(s);
+const canvas = $('#map');
+const ctx = canvas.getContext('2d');
+const wrap = $('#mapwrap');
+
+let W = 0, H = 0, scale = 1, ox = 0, oy = 0, mapSize = 0;
+let state = { world: null, devices: [], tasks: [], events: [], summary: {} };
+let pick = null;
+let lastIdsKey = '';
+
+const STATUS_LABEL = { pending: '待分配', assigned: '下发中', executing: '执行中', done: '已完成', cancelled: '已取消' };
+const TYPE_LABEL = { uav: '空中', ugv: '地面', any: '任意' };
+const TASK_COLOR = { pending: '#fb923c', assigned: '#4dd0e1', executing: '#29b6f6', done: '#4ade80', cancelled: '#64748b' };
+
+const devCards = new Map();
+const taskCards = new Map();
+
+/* ================= 画布 ================= */
+function resize() {
+  const r = wrap.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  W = Math.max(1, r.width);
+  H = Math.max(1, r.height);
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+new ResizeObserver(resize).observe(wrap);
+resize();
+
+function computeMap() {
+  const pad = 18;
+  mapSize = Math.min(W, H) - pad * 2;
+  scale = mapSize / 100;
+  ox = (W - mapSize) / 2;
+  oy = (H - mapSize) / 2;
+}
+const toX = (x) => ox + x * scale;
+const toY = (y) => oy + mapSize - y * scale;
+
+function drawGrid() {
+  ctx.save();
+  ctx.lineWidth = 1;
+  for (let v = 0; v <= 100; v += 10) {
+    ctx.strokeStyle = v % 50 === 0 ? 'rgba(120,150,200,0.20)' : 'rgba(120,150,200,0.08)';
+    ctx.beginPath(); ctx.moveTo(toX(v), toY(0)); ctx.lineTo(toX(v), toY(100)); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(toX(0), toY(v)); ctx.lineTo(toX(100), toY(v)); ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(120,150,200,0.28)';
+  ctx.strokeRect(toX(0), toY(100), mapSize, mapSize);
+  ctx.fillStyle = 'rgba(140,160,190,0.55)';
+  ctx.font = '10px ui-monospace,monospace';
+  for (const v of [0, 50, 100]) {
+    ctx.fillText(v + 'm', toX(v) + 3, toY(0) + 13);
+    if (v > 0) { ctx.textAlign = 'right'; ctx.fillText(v + 'm', toX(0) - 4, toY(v) - 3); ctx.textAlign = 'left'; }
+  }
+  ctx.restore();
+}
+
+function drawObstacles() {
+  if (!state.world) return;
+  for (const ob of state.world.obstacles) {
+    const [x0, y0, x1, y1] = ob.rect;
+    const X = toX(x0), Y = toY(y1), w = (x1 - x0) * scale, h = (y1 - y0) * scale;
+    ctx.save();
+    ctx.beginPath(); ctx.roundRect(X, Y, w, h, 4);
+    ctx.fillStyle = 'rgba(86,116,156,0.16)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(120,150,190,0.45)'; ctx.setLineDash([4, 4]); ctx.lineWidth = 1; ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(120,150,190,0.13)'; ctx.lineWidth = 1;
+    for (let d = -h; d < w; d += 9) {
+      ctx.beginPath(); ctx.moveTo(X + d, Y + h); ctx.lineTo(X + d + h, Y); ctx.stroke();
+    }
+    ctx.restore();
+    ctx.fillStyle = 'rgba(150,175,210,0.78)';
+    ctx.font = '11px "Noto Sans SC",sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(ob.name, X + w / 2, Y + h / 2);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  }
+}
+
+function drawPaths() {
+  for (const t of state.tasks) {
+    if (!t.path || (t.status !== 'assigned' && t.status !== 'executing')) continue;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(77,208,225,0.72)';
+    ctx.lineWidth = 1.6; ctx.setLineDash([6, 5]);
+    ctx.beginPath();
+    t.path.forEach((p, i) => {
+      const X = toX(p[0]), Y = toY(p[1]);
+      if (i === 0) ctx.moveTo(X, Y); else ctx.lineTo(X, Y);
+    });
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawTasks() {
+  const now = performance.now();
+  for (const t of state.tasks) {
+    if (t.status === 'cancelled') continue;
+    const X = toX(t.x), Y = toY(t.y);
+    const color = TASK_COLOR[t.status] || '#94a3b8';
+    ctx.save();
+    if (t.status === 'pending' || t.status === 'assigned') {
+      const pulse = (Math.sin(now / 260) + 1) / 2;
+      ctx.beginPath(); ctx.arc(X, Y, 10 + pulse * 6, 0, Math.PI * 2);
+      ctx.strokeStyle = color + '55'; ctx.lineWidth = 1.5; ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(X, Y - 7); ctx.lineTo(X + 7, Y); ctx.lineTo(X, Y + 7); ctx.lineTo(X - 7, Y);
+    ctx.closePath();
+    ctx.fillStyle = color; ctx.fill();
+    ctx.strokeStyle = '#0b1322'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.font = '10.5px "Noto Sans SC",sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(208,224,246,0.86)';
+    ctx.fillText(`${t.id} ${t.name}`, X, Y + 22);
+    ctx.textAlign = 'left';
+    ctx.restore();
+  }
+}
+
+function drawDevices() {
+  for (const d of state.devices) {
+    if (!d.trail || d.trail.length < 2) continue;
+    ctx.save();
+    ctx.strokeStyle = d.type === 'uav' ? 'rgba(59,157,255,0.34)' : 'rgba(255,194,51,0.30)';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    d.trail.forEach((p, i) => {
+      const X = toX(p[0]), Y = toY(p[1]);
+      if (i === 0) ctx.moveTo(X, Y); else ctx.lineTo(X, Y);
+    });
+    ctx.stroke();
+    ctx.restore();
+  }
+  for (const d of state.devices) drawDevice(d);
+}
+
+function drawDevice(d) {
+  const X = toX(d.x), Y = toY(d.y);
+  const yaw = (d.heading || 0) * Math.PI / 180;
+  const active = !!d.task_id && d.online;
+  ctx.save();
+  ctx.globalAlpha = d.online ? 1 : 0.4;
+
+  if (active) {
+    const pulse = (Math.sin(performance.now() / 300) + 1) / 2;
+    ctx.beginPath(); ctx.arc(X, Y, 15 + pulse * 5, 0, Math.PI * 2);
+    ctx.strokeStyle = d.type === 'uav' ? 'rgba(59,157,255,0.45)' : 'rgba(255,194,51,0.45)';
+    ctx.lineWidth = 1.4; ctx.stroke();
+  }
+
+  ctx.save();
+  ctx.translate(X, Y);
+  ctx.rotate(-yaw);
+  if (d.type === 'uav') {
+    ctx.fillStyle = 'rgba(130,195,255,0.32)';
+    for (const [ax, ay] of [[-7, -7], [7, -7], [-7, 7], [7, 7]]) {
+      ctx.beginPath(); ctx.arc(ax, ay, 3.4, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.beginPath();
+    ctx.moveTo(12, 0); ctx.lineTo(-6, 6.5); ctx.lineTo(-3, 0); ctx.lineTo(-6, -6.5);
+    ctx.closePath();
+    ctx.fillStyle = '#2f9bff'; ctx.fill();
+    ctx.strokeStyle = '#c4e2ff'; ctx.lineWidth = 1.2; ctx.stroke();
+  } else {
+    ctx.beginPath(); ctx.roundRect(-10, -7, 20, 14, 3.5);
+    ctx.fillStyle = '#ffc233'; ctx.fill();
+    ctx.strokeStyle = '#fff3d2'; ctx.lineWidth = 1.2; ctx.stroke();
+    ctx.fillStyle = '#1b2433';
+    for (const wx of [-6, 6]) for (const wy of [-8.6, 8.6]) {
+      ctx.beginPath(); ctx.roundRect(wx - 2.6, wy - 1.8, 5.2, 3.6, 1.2); ctx.fill();
+    }
+    ctx.strokeStyle = '#7a5200'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(5, 0); ctx.lineTo(10, 0); ctx.stroke();
+  }
+  ctx.restore();
+
+  const alt = d.alt > 0 ? ` ${d.alt.toFixed(0)}m` : '';
+  const label = d.online ? `${d.id}${alt} ${d.speed.toFixed(1)}m/s` : `${d.id} 失联`;
+  ctx.font = '11px ui-monospace,SFMono-Regular,Menlo,monospace';
+  const tw = ctx.measureText(label).width;
+  const lx = Math.min(X + 14, W - tw - 22);
+  const ly = Math.max(Y - 26, 16);
+  ctx.fillStyle = 'rgba(7,13,23,0.84)';
+  ctx.strokeStyle = d.type === 'uav' ? 'rgba(59,157,255,0.5)' : 'rgba(255,194,51,0.5)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.roundRect(lx - 5, ly - 11, tw + 10, 17, 4); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = d.online ? '#e6edf7' : '#9aa8bd';
+  ctx.fillText(label, lx, ly + 2);
+  ctx.restore();
+}
+
+function drawPick() {
+  if (!pick) return;
+  const X = toX(pick.x), Y = toY(pick.y);
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+  ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+  ctx.beginPath(); ctx.arc(X, Y, 9, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(X - 14, Y); ctx.lineTo(X + 14, Y); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(X, Y - 14); ctx.lineTo(X, Y + 14); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = 'rgba(230,237,247,0.85)';
+  ctx.font = '10px ui-monospace,monospace';
+  ctx.fillText(`(${pick.x.toFixed(0)}, ${pick.y.toFixed(0)})`, X + 12, Y + 20);
+  ctx.restore();
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#081120';
+  ctx.fillRect(0, 0, W, H);
+  computeMap();
+  drawGrid();
+  drawObstacles();
+  drawPaths();
+  drawTasks();
+  drawDevices();
+  drawPick();
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+/* ================= 左栏设备卡片 ================= */
+function createDeviceCard(id) {
+  const el = document.createElement('div');
+  el.className = 'dev';
+  el.innerHTML = `
+    <div class="dev-head">
+      <span class="dot"></span>
+      <span class="dev-id"></span>
+      <span class="tag"></span>
+      <span class="dev-status"></span>
+    </div>
+    <div class="dev-rows">
+      <span>位置</span><b data-f="pos"></b>
+      <span>高度</span><b data-f="alt"></b>
+      <span>速度</span><b data-f="spd"></b>
+      <span>航向</span><b data-f="hdg"></b>
+    </div>
+    <div class="bat"><i></i></div>
+    <div class="dev-foot">
+      <span class="muted" data-f="bat"></span>
+      <button type="button"></button>
+    </div>`;
+  const refs = {
+    root: el,
+    dot: el.querySelector('.dot'),
+    id: el.querySelector('.dev-id'),
+    tag: el.querySelector('.tag'),
+    status: el.querySelector('.dev-status'),
+    pos: el.querySelector('[data-f=pos]'),
+    alt: el.querySelector('[data-f=alt]'),
+    spd: el.querySelector('[data-f=spd]'),
+    hdg: el.querySelector('[data-f=hdg]'),
+    batBar: el.querySelector('.bat i'),
+    batTxt: el.querySelector('[data-f=bat]'),
+    btn: el.querySelector('button'),
+  };
+  refs.id.textContent = id;
+  refs.btn.addEventListener('click', () => {
+    const online = refs.btn.dataset.online === '1';
+    post(`/api/device/${id}/${online ? 'kill' : 'revive'}`, {});
+  });
+  return refs;
+}
+
+function updateDeviceCard(refs, d) {
+  refs.root.classList.toggle('off', !d.online);
+  refs.dot.className = 'dot ' + d.type;
+  refs.tag.textContent = TYPE_LABEL[d.type] || d.type;
+  if (!d.online) {
+    refs.status.textContent = '失联'; refs.status.className = 'dev-status err';
+  } else if (d.task_id) {
+    refs.status.textContent = '执行 ' + d.task_id; refs.status.className = 'dev-status busy';
+  } else {
+    refs.status.textContent = '待命'; refs.status.className = 'dev-status idle';
+  }
+  refs.pos.textContent = `(${d.x.toFixed(1)}, ${d.y.toFixed(1)})`;
+  refs.alt.textContent = d.alt > 0 ? `${d.alt.toFixed(0)} m` : '—';
+  refs.spd.textContent = `${d.speed.toFixed(1)} m/s`;
+  const hdg = (((90 - (d.heading || 0)) % 360) + 360) % 360;
+  refs.hdg.textContent = String(Math.round(hdg)).padStart(3, '0') + '°';
+  const bat = d.battery == null ? 0 : Math.max(0, Math.min(100, d.battery));
+  refs.batBar.style.width = bat + '%';
+  refs.batBar.style.background = bat > 50 ? 'var(--ok)' : bat > 25 ? 'var(--warn)' : 'var(--err)';
+  refs.batTxt.textContent = d.battery == null ? '电量 —' : `电量 ${d.battery.toFixed(0)}%`;
+  refs.btn.dataset.online = d.online ? '1' : '0';
+  refs.btn.textContent = d.online ? '模拟离线' : '恢复在线';
+}
+
+function syncDevices(list) {
+  const box = $('#devlist');
+  const seen = new Set();
+  for (const d of list) {
+    seen.add(d.id);
+    let refs = devCards.get(d.id);
+    if (!refs) {
+      refs = createDeviceCard(d.id);
+      devCards.set(d.id, refs);
+      box.appendChild(refs.root);
+    }
+    updateDeviceCard(refs, d);
+  }
+  for (const [id, refs] of devCards) {
+    if (!seen.has(id)) {
+      refs.root.remove();
+      devCards.delete(id);
+    }
+  }
+}
+
+/* ================= 右栏任务列表 ================= */
+function createTaskCard(tid) {
+  const el = document.createElement('div');
+  el.className = 'task';
+  el.innerHTML = `
+    <div class="task-top"><b></b><span class="tname"></span><span class="badge"></span></div>
+    <div class="task-meta"></div>
+    <div class="task-actions">
+      <button type="button" data-a="cancel">取消</button>
+      <button type="button" data-a="assign">重新分配</button>
+    </div>`;
+  const refs = {
+    root: el,
+    id: el.querySelector('b'),
+    name: el.querySelector('.tname'),
+    badge: el.querySelector('.badge'),
+    meta: el.querySelector('.task-meta'),
+    cancel: el.querySelector('[data-a=cancel]'),
+    assign: el.querySelector('[data-a=assign]'),
+  };
+  refs.cancel.addEventListener('click', () => post(`/api/task/${tid}/cancel`, {}));
+  refs.assign.addEventListener('click', () => post(`/api/task/${tid}/assign`, {}));
+  return refs;
+}
+
+function updateTaskCard(refs, t) {
+  refs.id.textContent = t.id;
+  refs.name.textContent = t.name;
+  refs.badge.textContent = STATUS_LABEL[t.status] || t.status;
+  refs.badge.className = 'badge ' + t.status;
+  const parts = [`目标 (${t.x.toFixed(0)}, ${t.y.toFixed(0)})`, TYPE_LABEL[t.type] || t.type];
+  if (t.device) parts.push('设备 ' + t.device);
+  if (t.path && (t.status === 'assigned' || t.status === 'executing')) parts.push(`路径 ${t.path.length} 航点`);
+  refs.meta.textContent = parts.join(' · ');
+  refs.cancel.style.display = (t.status === 'assigned' || t.status === 'executing') ? '' : 'none';
+  refs.assign.style.display = t.status === 'pending' ? '' : 'none';
+}
+
+function syncTasks(list) {
+  const box = $('#tasklist');
+  const seen = new Set();
+  for (const t of list) {
+    seen.add(t.id);
+    let refs = taskCards.get(t.id);
+    if (!refs) {
+      refs = createTaskCard(t.id);
+      taskCards.set(t.id, refs);
+      box.insertBefore(refs.root, box.firstChild);  // 新任务放最上面
+    }
+    updateTaskCard(refs, t);
+  }
+  for (const [id, refs] of taskCards) {
+    if (!seen.has(id)) {
+      refs.root.remove();
+      taskCards.delete(id);
+    }
+  }
+  const active = list.filter(t => t.status !== 'done' && t.status !== 'cancelled').length;
+  $('#taskcount').textContent = `${active} 个进行中 / 共 ${list.length} 个`;
+}
+
+/* ================= 事件日志 / 汇总 ================= */
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+function renderEvents() {
+  const box = $('#events');
+  const items = state.events.slice(-45).reverse();
+  box.innerHTML = items.map(e =>
+    `<div class="ev ${e.kind}"><span class="et">${escapeHtml(e.t)}</span><span>${escapeHtml(e.text)}</span></div>`
+  ).join('');
+}
+
+function renderSummary() {
+  const s = state.summary || {};
+  $('#chip-online').textContent = `在线 ${s.online ?? 0}/${s.total ?? 0}`;
+  $('#chip-busy').textContent = `执行中 ${s.executing ?? 0}`;
+  $('#chip-pending').textContent = `待分配 ${s.pending ?? 0}`;
+  $('#chip-done').textContent = `已完成 ${s.done ?? 0}`;
+  $('#clock').textContent = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+function syncDeviceSelect() {
+  const sel = $('#tdev');
+  const ids = state.devices.map(d => d.id);
+  const key = ids.join(',');
+  if (key === lastIdsKey) return;
+  lastIdsKey = key;
+  const cur = sel.value;
+  sel.innerHTML = '<option value="auto">自动选择（最近空闲）</option>' +
+    ids.map(id => `<option value="${id}">${id}</option>`).join('');
+  sel.value = ids.includes(cur) ? cur : 'auto';
+}
+
+/* ================= 网络 ================= */
+let toastTimer = null;
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 1900);
+}
+
+function setConnected(ok) {
+  $('#conn').classList.toggle('bad', !ok);
+  $('#conn-text').textContent = ok ? '已连接' : '连接中断';
+  $('#banner').classList.toggle('show', !ok);
+}
+
+async function post(url, body) {
+  try {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    });
+    const j = await r.json();
+    toast(j.ok ? (j.msg || '操作成功') : ('失败：' + (j.error || '未知错误')));
+    return j;
+  } catch (e) {
+    toast('请求失败：塔台服务未响应');
+    return { ok: false };
+  }
+}
+
+let polling = false;
+async function poll() {
+  if (polling) return;
+  polling = true;
+  try {
+    const r = await fetch('/api/state', { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    state = await r.json();
+    setConnected(true);
+    syncDevices(state.devices);
+    syncTasks(state.tasks);
+    renderEvents();
+    renderSummary();
+    syncDeviceSelect();
+  } catch (e) {
+    setConnected(false);
+  } finally {
+    polling = false;
+    setTimeout(poll, 200);
+  }
+}
+
+/* ================= 交互 ================= */
+canvas.addEventListener('click', (ev) => {
+  const r = canvas.getBoundingClientRect();
+  const px = ev.clientX - r.left, py = ev.clientY - r.top;
+  computeMap();
+  const wx = (px - ox) / scale, wy = (oy + mapSize - py) / scale;
+  if (wx < 0 || wx > 100 || wy < 0 || wy > 100) return;
+  pick = { x: Math.round(wx * 2) / 2, y: Math.round(wy * 2) / 2 };
+  $('#tx').value = pick.x;
+  $('#ty').value = pick.y;
+  $('#tname').focus();
+});
+
+async function sendTask() {
+  const x = parseFloat($('#tx').value), y = parseFloat($('#ty').value);
+  if (!(x >= 0 && x <= 100 && y >= 0 && y <= 100)) { toast('坐标需在 0~100 m 范围内'); return; }
+  const res = await post('/api/task', {
+    name: $('#tname').value.trim(), x, y,
+    type: $('#ttype').value, device: $('#tdev').value,
+  });
+  if (res.ok) {
+    $('#tname').value = '';
+    pick = null;
+  }
+}
+$('#send').addEventListener('click', sendTask);
+$('#tname').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendTask(); });
+$('#reset').addEventListener('click', async () => {
+  if (!confirm('确认复位演示？任务与设备位置都会恢复初始状态。')) return;
+  const res = await post('/api/reset', {});
+  if (res.ok) { pick = null; }
+});
+
+poll();
+</script>
+</body>
+</html>
